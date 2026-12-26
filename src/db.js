@@ -22,6 +22,9 @@ const pool = new Pool({
   max: 10,
   idleTimeoutMillis: 30000,
   connectionTimeoutMillis: 5000,
+  // Without these, a database that vanishes mid-query hangs the run for good.
+  query_timeout: 30000,
+  keepAlive: true,
 });
 
 pool.on('error', (err) => {

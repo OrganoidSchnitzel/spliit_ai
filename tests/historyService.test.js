@@ -80,7 +80,7 @@ describe('attempt state', () => {
     historyService.recordResult(row({ status: 'error' }));
     historyService.recordResult(row({ status: 'applied' }));
 
-    const state = historyService.getAttemptState().get('e-1');
+    const state = historyService.getAttemptState().get(historyService.stateKey('e-1', 'Aldi'));
     expect(state.attempts).toBe(2);
     expect(state.hoursSinceLast).toBeLessThan(1);
   });

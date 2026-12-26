@@ -19,10 +19,7 @@ const {
   stripThinkingTags,
   getRawModelText,
   parseModelPayload,
-  isGroceryLikeCategory,
-  applyWordListGuard,
   applyTitleSemanticGuard,
-  OLLAMA_RESPONSE_SCHEMA,
 } = ollamaService;
 
 const CATEGORIES = [
@@ -136,7 +133,10 @@ describe('ollamaService.suggestCategory — request shape', () => {
     await suggestCategory({ title: NEUTRAL_TITLE, amount: 100 }, CATEGORIES);
 
     const [, payload] = mockPost.mock.calls[0];
-    expect(payload.format).toEqual(OLLAMA_RESPONSE_SCHEMA);
+    expect(payload.format).toMatchObject({
+      required: ['reasoning', 'categoryName', 'confidence'],
+      properties: { categoryName: { enum: CATEGORIES.map((c) => c.name) } },
+    });
     // Ollama's 5m default is shorter than the 15m scheduler interval, which
     // made it re-read the model from disk before every batch.
     expect(payload.keep_alive).toBe('30m');
@@ -265,7 +265,7 @@ describe('ollamaService.suggestCategory — response handling', () => {
   });
 
   it('rejects an out-of-range confidence', async () => {
-    respond({ categoryId: 1, categoryName: 'Groceries', confidence: 7, reasoning: 'r' });
+    respond({ categoryId: 1, categoryName: 'Groceries', confidence: 700, reasoning: 'r' });
     await expect(suggestCategory({ title: NEUTRAL_TITLE, amount: 1 }, CATEGORIES)).rejects.toThrow(
       /invalid confidence/i
     );
@@ -279,15 +279,12 @@ describe('ollamaService.suggestCategory — word lists', () => {
     expect(mockPost).not.toHaveBeenCalled();
   });
 
-  it('goes to the LLM when skipWordLists is set', async () => {
-    respond({ categoryId: 5, categoryName: 'Movies', confidence: 0.9, reasoning: 'r' });
+  it('takes the model at its word when skipWordLists is set', async () => {
+    respond({ categoryName: 'Movies', confidence: 0.9, reasoning: 'r' });
     const res = await suggestCategory({ title: 'Lidl Einkauf', amount: 1 }, CATEGORIES, {
       skipWordLists: true,
     });
-    expect(mockPost).toHaveBeenCalledTimes(1);
-    // The post-LLM guard still pulls an obvious merchant back to the word list.
-    expect(res.categoryName).toBe('Groceries');
-    expect(res.source).toBe('llm+wordlist');
+    expect(res).toMatchObject({ categoryName: 'Movies', source: 'llm' });
   });
 
   it('goes to the LLM when word lists are disabled entirely', async () => {
@@ -295,41 +292,6 @@ describe('ollamaService.suggestCategory — word lists', () => {
     respond({ categoryId: 2, categoryName: 'Restaurants', confidence: 0.9, reasoning: 'r' });
     await suggestCategory({ title: NEUTRAL_TITLE, amount: 1 }, CATEGORIES);
     expect(mockPost).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe('ollamaService.applyWordListGuard', () => {
-  const suggestion = {
-    categoryId: 5,
-    categoryName: 'Movies',
-    confidence: 0.8,
-    reasoning: 'model guess',
-  };
-
-  it('remaps a suggestion the word lists disagree with', () => {
-    const out = applyWordListGuard({ title: 'Rewe Wocheneinkauf' }, suggestion, CATEGORIES);
-    expect(out).toMatchObject({ categoryId: 1, categoryName: 'Groceries', source: 'llm+wordlist' });
-    expect(out.reasoning).toContain('Heuristic note');
-  });
-
-  it('never claims more confidence than the weaker of the two sources', () => {
-    const out = applyWordListGuard(
-      { title: 'Rewe Wocheneinkauf' },
-      { ...suggestion, confidence: 0.99 },
-      CATEGORIES
-    );
-    expect(out.confidence).toBeLessThanOrEqual(0.99);
-  });
-
-  it('leaves the suggestion alone when the word lists agree', () => {
-    const agreeing = { categoryId: 1, categoryName: 'Groceries', confidence: 0.8, reasoning: 'r' };
-    expect(applyWordListGuard({ title: 'Rewe' }, agreeing, CATEGORIES)).toEqual(agreeing);
-  });
-
-  it('leaves the suggestion alone when no keyword matches', () => {
-    expect(applyWordListGuard({ title: NEUTRAL_TITLE }, suggestion, CATEGORIES)).toEqual(
-      suggestion
-    );
   });
 });
 
@@ -376,10 +338,9 @@ describe('ollamaService.applyTitleSemanticGuard', () => {
 });
 
 describe('ollamaService.parseModelPayload', () => {
-  it('names the missing keys rather than failing opaquely', () => {
-    expect(() => parseModelPayload('{"categoryId":1}')).toThrow(
-      /Missing key\(s\): categoryName, confidence, reasoning/
-    );
+  it('names the missing key rather than failing opaquely', () => {
+    expect(() => parseModelPayload('{"categoryId":1}')).toThrow(/Missing key\(s\): confidence/);
+    expect(() => parseModelPayload('{"confidence":1}')).toThrow(/Missing key\(s\): categoryName/);
   });
 
   it('unwraps a doubly-encoded JSON string', () => {
@@ -421,13 +382,6 @@ describe('ollamaService.getRawModelText', () => {
 
   it('falls back to chat-style message.content', () => {
     expect(getRawModelText({ message: { content: 'b' } })).toBe('b');
-  });
-});
-
-describe('ollamaService.isGroceryLikeCategory', () => {
-  it('matches grocery categories and excludes restaurants', () => {
-    expect(isGroceryLikeCategory({ grouping: 'Food & Drink', name: 'Groceries' })).toBe(true);
-    expect(isGroceryLikeCategory({ grouping: 'Food & Drink', name: 'Restaurants' })).toBe(false);
   });
 });
 

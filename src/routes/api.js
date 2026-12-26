@@ -222,23 +222,28 @@ router.delete('/expenses/:id/park', (req, res) => {
 
 /**
  * POST /api/process
- * Trigger a batch run. Body: { force?: boolean, dryRun?: boolean }
- * `force` ignores the retry backoff.
+ * Trigger a batch run. Body: { force?, dryRun?, background? }
+ *
+ * `force` ignores the retry backoff. `background` answers 202 at once; poll
+ * GET /api/process/status for the result. A run on slow hardware can outlast
+ * the timeout of a browser or reverse proxy.
  */
 router.post(
   '/process',
   wrap(async (req, res) => {
     const body = req.body || {};
-    const stats = await categorizationService.runBatch({
+    if (categorizationService.isRunning()) {
+      return res.status(409).json({ ok: false, error: 'A batch run is already in progress' });
+    }
+    const run = categorizationService.runBatch({
       force: body.force === true,
       dryRun: body.dryRun === true ? true : undefined,
     });
-    if (stats.skipped) {
-      return res
-        .status(409)
-        .json({ ok: false, error: 'A batch run is already in progress', stats });
+    if (body.background === true) {
+      run.catch((err) => console.error('[Categorization] Batch run failed:', err.message));
+      return res.status(202).json({ ok: true, started: true });
     }
-    res.json({ ok: true, stats });
+    res.json({ ok: true, stats: await run });
   })
 );
 
@@ -323,6 +328,8 @@ router.get('/settings', (_req, res) => {
  * Validate and persist a partial settings update. All-or-nothing.
  */
 router.patch('/settings', (req, res) => {
+  const template = req.body && req.body['ollama.customPromptTemplate'];
+  if (template) ollamaService.validatePromptTemplate(template);
   const { changed, requiresSchedulerReload } = settingsStore.setMany(req.body || {});
   if (requiresSchedulerReload) scheduler.reload();
   res.json({

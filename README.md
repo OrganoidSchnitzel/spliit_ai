@@ -164,7 +164,7 @@ All endpoints are under `/api`.
 | `POST`   | `/api/expenses/:id/apply`                    | Apply a category; recorded as a manual correction            |
 | `POST`   | `/api/expenses/:id/park`                     | Stop retrying this expense                                   |
 | `DELETE` | `/api/expenses/:id/park`                     | Resume retrying it                                           |
-| `POST`   | `/api/process`                               | Trigger a batch run (`{ force, dryRun }`)                    |
+| `POST`   | `/api/process`                               | Trigger a batch run (`{ force, dryRun, background }`)        |
 | `GET`    | `/api/process/status`                        | Whether a run is in flight, and the last result              |
 | `GET`    | `/api/history`                               | History (`?limit&offset&status&search`) + stats              |
 | `GET`    | `/api/history/corrections`                   | Where a manual correction overrode a suggestion              |
@@ -235,26 +235,25 @@ Tests use [Jest](https://jestjs.io/) with all external services mocked (no live 
 
 1. **Scheduler** fires according to `SCHEDULER_CRON` (default every 15 minutes). A run
    will not start while another is still going.
-2. **categorizationService** queries for expenses with `categoryId = 0`, excluding parked
-   ones, then filters to those actually _due_: an expense that has already been attempted
-   waits out an escalating backoff (`RETRY_BACKOFF_HOURS`, default 1h → 6h → 24h) before
-   being tried again, and is parked after the last step. Without this, an expense the model
-   cannot categorize is re-sent on every run forever and starves everything older than it.
-3. **Word list matching** runs first, across 37 lists covering all official
+2. **categorizationService** loads every uncategorized expense (`categoryId = 0`). Expenses
+   that already received a category once and were set back to "General" in Spliit are left
+   alone, as are ones you chose to skip.
+3. **Word list matching** runs over all of them, across 37 lists covering the official
    [Spliit categories](https://github.com/spliit-app/spliit/blob/main/prisma/migrations/20240108194443_add_categories/migration.sql).
-   Keywords match at word boundaries; those of 5+ characters also match inside German
-   compounds, and 6+ characters at the end of one. Confidence reflects match quality
-   (0.80 for a short whole word up to 0.95 for a multi-word phrase). If two lists match
-   equally well the result is discarded as ambiguous and the LLM decides.
-4. **ollamaService** (on a word-list miss) builds a compact prompt and calls
-   `/api/generate` with the response schema as `format`, so decoding is constrained to the
-   contract. `keep_alive` keeps the model resident between runs; `temperature: 0` makes the
-   result reproducible. Transient failures are retried with backoff.
-5. The response is validated, then re-checked against the word lists: if they disagree with
-   the model on an unambiguous merchant, the word list wins and the confidence drops to the
-   weaker of the two.
-6. If `confidence ≥ CONFIDENCE_THRESHOLD` the category is written to Spliit — unless
-   `DRY_RUN` is on. Otherwise it is held for review.
+   It costs nothing, so neither the batch size nor the retry wait applies: a new keyword
+   takes effect on the next run. Only the title is matched. Built-in keywords match whole
+   words, plus German compounds for selected nouns; your own keywords win over the built-in
+   ones. If different words point at different categories ("Flug und Hotel"), the LLM decides.
+4. **ollamaService** asks the model about the rest, up to `BATCH_SIZE` per run,
+   never-attempted expenses first. The answer is constrained to Spliit's category names.
+   Below the confidence threshold, an expense waits (`RETRY_BACKOFF_HOURS`, default 1h → 6h →
+   24h) before it is asked again, and after the last step needs a manual category. Changing the
+   model, prompt or threshold starts this over; so does **Run categorization**, which ignores
+   the wait.
+5. If Ollama is unreachable or the model is missing, the run stops, the dashboard says why,
+   and no expense loses an attempt.
+6. If `confidence ≥ CONFIDENCE_THRESHOLD` the category is written to Spliit, provided nobody
+   picked one there in the meantime and `DRY_RUN` is off.
 7. Every attempt is recorded in the **processing history** (SQLite, `data/app.db`),
    including which source decided it and how long it took. Corrections you make by hand
    are recorded too, and surfaced in the History tab.

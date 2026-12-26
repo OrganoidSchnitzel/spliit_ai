@@ -91,6 +91,7 @@
 
         <div class="card" id="last-run-card" hidden>
           <h2>Last run</h2>
+          <p class="run-error" id="last-run-error" hidden></p>
           <div class="stat-row" id="last-run-stats"></div>
         </div>
 
@@ -413,9 +414,9 @@
         <div class="settings-section">
           <h2>German word lists</h2>
           <p class="section-desc">
-            Deterministic keyword matching, tried before the LLM. Keywords of
-            <strong>5 characters or more</strong> also match inside German compounds; shorter ones
-            must be a whole word.
+            Keyword matching on the title, tried before the LLM. Brand names match as whole words;
+            your own keywords of <strong>5 characters or more</strong> also match inside German
+            compounds. If two lists claim different words of a title, the LLM decides.
           </p>
 
           <div class="card subtle">

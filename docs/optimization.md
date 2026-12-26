@@ -103,7 +103,7 @@ The following models are optimized for Intel N100 systems with 16GB RAM. They ba
 - **Config**:
   ```env
   OLLAMA_MODEL=llama3.2:7b-q4_0
-  OLLAMA_TIMEOUT_MS=60000
+  OLLAMA_TIMEOUT_MS=120000
   BATCH_SIZE=5
   ```
 
@@ -121,7 +121,7 @@ The following models are optimized for Intel N100 systems with 16GB RAM. They ba
 - **Config**:
   ```env
   OLLAMA_MODEL=mistral:7b-q4_0
-  OLLAMA_TIMEOUT_MS=60000
+  OLLAMA_TIMEOUT_MS=120000
   BATCH_SIZE=5
   ```
 
@@ -503,7 +503,7 @@ Output Format:
 **Solution**:
 
 ```env
-OLLAMA_TIMEOUT_MS=60000  # Increase timeout
+OLLAMA_TIMEOUT_MS=300000  # Increase timeout
 BATCH_SIZE=5             # Reduce batch size
 ```
 
