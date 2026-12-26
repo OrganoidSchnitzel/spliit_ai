@@ -57,8 +57,9 @@ jobs:
             curl -fsS localhost:3000/api/health && break
             sleep 1
           done
-          docker logs app
+          echo && docker logs app
           curl -fsS localhost:3000/api/health > /dev/null
+          curl -fsS localhost:3000/api/health | grep -q 'ECONNREFUSED.*5432'
           test "$(stat -c %u:%g data/manual-keywords.json)" = 99:100
           test "$(docker exec app stat -c %u /proc/1)" = 99
           curl -fsS -X POST -H 'content-type: application/json' -d '{"keyword":"cicheck"}' \

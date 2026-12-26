@@ -212,5 +212,6 @@ mocked the database with categories that lacked Spliit's id 0.
   `llama3.2:latest`.
 - `/api/health` answers within seconds when Ollama hangs; Docker used to mark the container
   unhealthy.
+- An unreachable database is reported with its reason instead of a blank error.
 - Files left behind by an older image under another uid are re-owned at startup.
 - CI starts the built image before publishing it.

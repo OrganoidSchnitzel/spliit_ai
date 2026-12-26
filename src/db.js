@@ -36,13 +36,29 @@ const debugEnabled = config.logLevel === 'debug';
 const SLOW_QUERY_MS = 1000;
 
 /**
+ * When a host name resolves to several addresses, Node reports the failure as
+ * an AggregateError whose message is empty. Say what went wrong instead.
+ */
+async function run(text, params) {
+  try {
+    return await pool.query(text, params);
+  } catch (err) {
+    if (!err.message) {
+      const reasons = (err.errors || []).map((e) => e.message).join('; ');
+      err.message = reasons || err.code || 'Database connection failed';
+    }
+    throw err;
+  }
+}
+
+/**
  * Run a query against the Spliit PostgreSQL database.
  * @param {string} text - SQL query
  * @param {Array} [params] - Query parameters
  */
 async function query(text, params) {
   const start = Date.now();
-  const res = await pool.query(text, params);
+  const res = await run(text, params);
   const duration = Date.now() - start;
 
   if (debugEnabled) {
@@ -57,7 +73,7 @@ async function query(text, params) {
  * Check that the database is reachable.
  */
 async function healthCheck() {
-  const res = await pool.query('SELECT 1');
+  const res = await run('SELECT 1');
   return res.rowCount === 1;
 }
 
