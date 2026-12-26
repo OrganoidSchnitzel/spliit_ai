@@ -280,6 +280,30 @@ describe('POST /api/expenses/:id/apply', () => {
   });
 });
 
+describe('POST /api/process while something waits on backoff', () => {
+  it('reports the run instead of claiming another one is in progress', async () => {
+    ollamaService.suggestCategory.mockResolvedValue({
+      categoryId: 1,
+      categoryName: 'Groceries',
+      confidence: 0.1,
+      reasoning: 'r',
+      source: 'llm',
+    });
+    await request(app).post('/api/process').send({});
+    const res = await request(app).post('/api/process').send({});
+    expect(res.status).toBe(200);
+    expect(res.body.stats.skipped).toBe(1);
+  });
+
+  it('answers at once when run in the background', async () => {
+    const res = await request(app).post('/api/process').send({ background: true });
+    expect(res.status).toBe(202);
+    while (categorizationService.isRunning()) await new Promise((r) => setTimeout(r, 5));
+    const status = await request(app).get('/api/process/status');
+    expect(status.body.lastRun).toHaveProperty('finishedAt');
+  });
+});
+
 describe('parking', () => {
   it('parks and un-parks an expense', async () => {
     await request(app).post('/api/expenses/exp-abc/park').send({ reason: 'manual' });

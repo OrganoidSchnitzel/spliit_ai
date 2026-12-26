@@ -6,27 +6,39 @@ const settingsStore = require('../settingsStore');
 const germanWordLists = require('../data/germanWordLists');
 
 /**
- * Response contract. Passed to Ollama as `format` so decoding is constrained
- * to this shape rather than to generic JSON — the model cannot emit prose,
- * markdown fences or a missing field in the first place.
+ * Response contract, passed to Ollama as `format` so decoding is constrained
+ * to this shape. Category names are an enum, so the model cannot invent one,
+ * and `reasoning` comes first because fields are generated in this order: with
+ * the category first, the model commits before it has considered anything.
  */
-const OLLAMA_RESPONSE_SCHEMA = {
-  type: 'object',
-  additionalProperties: false,
-  required: ['categoryId', 'categoryName', 'confidence', 'reasoning'],
-  properties: {
-    categoryId: { type: 'integer' },
-    categoryName: { type: 'string' },
-    confidence: { type: 'number', minimum: 0, maximum: 1 },
-    reasoning: { type: 'string' },
-  },
-};
+function buildResponseSchema(categories) {
+  return {
+    type: 'object',
+    required: ['reasoning', 'categoryName', 'confidence'],
+    properties: {
+      reasoning: { type: 'string' },
+      categoryName: { type: 'string', enum: [...new Set(categories.map((c) => c.name))] },
+      confidence: { type: 'number' },
+    },
+  };
+}
 
-const REQUIRED_KEYS = ['categoryId', 'categoryName', 'confidence', 'reasoning'];
+/**
+ * Spliit's "Uncategorized" group (General = 0, Payment = 1) is not an answer.
+ * General in particular *is* the uncategorized marker: accepting it looked
+ * like success while the expense stayed uncategorized and came back every run.
+ */
+function selectableCategories(categories) {
+  return categories.filter(
+    (c) => c.id !== 0 && String(c.grouping).toLowerCase() !== 'uncategorized'
+  );
+}
+
 const MAX_FURNITURE_NON_HOME_CONFIDENCE = 0.39;
+const HEALTH_TIMEOUT_MS = 4000;
 
-/** Errors worth retrying: the server was not reachable or was busy. */
-const RETRYABLE_CODES = ['ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'ECONNABORTED', 'EAI_AGAIN'];
+/** Connection-level failures: the server was not reachable. */
+const CONNECTION_CODES = ['ECONNRESET', 'ECONNREFUSED', 'EAI_AGAIN', 'ENOTFOUND', 'EHOSTUNREACH'];
 
 let client = null;
 let clientKey = null;
@@ -52,13 +64,19 @@ settingsStore.onChange((changed) => {
   }
 });
 
+/** Ollama treats a name without a tag as ":latest"; any other tag must match. */
+function sameModel(a, b) {
+  const full = (name) => (name.includes(':') ? name : `${name}:latest`).toLowerCase();
+  return full(a) === full(b);
+}
+
 /**
  * Check that Ollama is reachable and report which models it has.
  * @returns {Promise<{ ok: boolean, models: string[], modelAvailable?: boolean }>}
  */
 async function healthCheck() {
   try {
-    const res = await getClient().get('/api/tags');
+    const res = await getClient().get('/api/tags', { timeout: HEALTH_TIMEOUT_MS });
     const models = (res.data.models || []).map((m) => m.name);
     const configured = settingsStore.get('ollama.model');
     return {
@@ -67,9 +85,7 @@ async function healthCheck() {
       model: configured,
       // A configured model that is not pulled is the single most common
       // cause of "every expense errors", and it was invisible before.
-      modelAvailable: models.some(
-        (m) => m === configured || m.split(':')[0] === configured.split(':')[0]
-      ),
+      modelAvailable: models.some((m) => sameModel(m, configured)),
     };
   } catch (err) {
     return { ok: false, models: [], error: err.message };
@@ -83,29 +99,12 @@ async function healthCheck() {
  * @returns {string}
  */
 function buildPrompt(expense, categories) {
-  const template = settingsStore.get('ollama.customPromptTemplate');
-  if (template) return buildCustomPrompt(expense, categories, template);
-
-  const categoryList = categories.map((c) => `${c.id}:${c.name}`).join('|');
-  const amountFormatted = formatAmount(expense);
-  const notesPart = expense.notes && expense.notes.trim() ? ` Notes:${expense.notes.trim()}` : '';
-
-  return `Categorize expense. Return JSON only.
-Title:${expense.title}
-Amount:${amountFormatted}${notesPart}
-Categories(id:name): ${categoryList}
-
-Rules:
-- Pick ONE category ID from list
-- German context examples:
-  * Lidl/Rewe/Edeka/Aldi→Groceries
-  * Tankstelle/Shell/Aral→Gas/Fuel
-  * IKEA/Möbel→Furniture
-  * Apotheke/Arzt→Medical Expenses
-  * Deutsche Bahn/Bus→Bus/Train
-- Match by merchant type, not just word similarity
-- Output format:
-{"reasoning":"<why>","categoryName":"<exact name>","categoryId":<id>,"confidence":<0-1>}`;
+  const custom = settingsStore.get('ollama.customPromptTemplate');
+  if (custom) return buildCustomPrompt(expense, categories, custom);
+  return buildCustomPrompt(expense, categories, getDefaultPromptTemplate()).replace(
+    /^Notes:[ \t]*\n/m,
+    ''
+  );
 }
 
 function formatAmount(expense) {
@@ -166,17 +165,20 @@ function validatePromptTemplate(template) {
  * Placeholders: {{title}}, {{amount}}, {{notes}}, {{categories}}, {{categoryList}}
  */
 function buildCustomPrompt(expense, categories, template) {
-  const categoryList = categories.map((c) => `${c.id}:${c.name}`).join('|');
-  const categoryListDetailed = categories
-    .map((c) => `[${c.id}] ${c.name} (${c.grouping})`)
-    .join('\n');
+  const selectable = selectableCategories(categories);
+  const values = {
+    title: expense.title,
+    amount: formatAmount(expense),
+    notes: (expense.notes || '').trim(),
+    categories: selectable.map((c) => `${c.id}:${c.name}`).join('|'),
+    categoryList: selectable.map((c) => `[${c.id}] ${c.name} (${c.grouping})`).join('\n'),
+  };
 
-  return template
-    .replace(/\{\{\s*title\s*\}\}/g, expense.title)
-    .replace(/\{\{\s*amount\s*\}\}/g, formatAmount(expense))
-    .replace(/\{\{\s*notes\s*\}\}/g, expense.notes || '')
-    .replace(/\{\{\s*categories\s*\}\}/g, categoryList)
-    .replace(/\{\{\s*categoryList\s*\}\}/g, categoryListDetailed);
+  // One pass with a function: a replacement *string* would interpret "$&" or
+  // "$'" in a title, and sequential passes would expand "{{notes}}" inside one.
+  return template.replace(/\{\{\s*(\w+)\s*\}\}/g, (whole, name) =>
+    name in values ? String(values[name]) : whole
+  );
 }
 
 /** The prompt used when no custom template is set. */
@@ -188,11 +190,17 @@ Notes:{{notes}}
 Categories(id:name): {{categories}}
 
 Rules:
-- Pick ONE category ID from list
-- German context: Lidl/Rewe/Edeka/Aldi/Kaufland→Groceries, Tankstelle→Gas/Fuel, IKEA/Möbel→Furniture
+- Pick ONE category from the list
+- German context examples:
+  * Lidl/Rewe/Edeka/Aldi→Groceries
+  * Tankstelle/Shell/Aral→Gas/Fuel
+  * IKEA/Möbel→Furniture
+  * Apotheke/Arzt→Medical Expenses
+  * Deutsche Bahn/Bus→Bus/Train
 - Match by merchant type, not just word similarity
+- If nothing fits or you are guessing, use a confidence below 0.3
 - Output format:
-{"reasoning":"<why>","categoryName":"<exact name>","categoryId":<id>,"confidence":<0-1>}`;
+{"reasoning":"<max 12 words>","categoryName":"<exact name>","confidence":<0-1>}`;
 }
 
 // ─── Response parsing ──────────────────────────────────────────────────────────
@@ -296,11 +304,11 @@ function parseModelPayload(raw) {
     throw new Error('Ollama response was not a JSON object');
   }
 
-  // Require the expected keys; tolerate extras. An exact key-set match meant a
-  // single stray field like "explanation" failed the whole expense.
-  const missing = REQUIRED_KEYS.filter((key) => parsed[key] === undefined);
-  if (missing.length) {
-    throw new Error(`Invalid response shape from Ollama. Missing key(s): ${missing.join(', ')}`);
+  if (parsed.confidence === undefined) {
+    throw new Error('Invalid response shape from Ollama. Missing key(s): confidence');
+  }
+  if (parsed.categoryName === undefined && parsed.categoryId === undefined) {
+    throw new Error('Invalid response shape from Ollama. Missing key(s): categoryName');
   }
 
   return parsed;
@@ -318,16 +326,6 @@ function hasTitleKeyword(normalizedTitle, keyword) {
   );
 }
 
-/** Check whether a category appears grocery/supermarket related. */
-function isGroceryLikeCategory(category) {
-  const text = `${category && category.grouping ? category.grouping : ''} ${
-    category && category.name ? category.name : ''
-  }`.toLowerCase();
-  const isGroceryLike = /grocer|grocery|supermarket|lebensmittel/.test(text);
-  const isRestaurantLike = /restaurant|dining|cafe|bar|take.?away|delivery/.test(text);
-  return isGroceryLike && !isRestaurantLike;
-}
-
 /** Check whether a category appears furniture/home related. */
 function isFurnitureLikeCategory(category) {
   const text = `${category && category.grouping ? category.grouping : ''} ${
@@ -337,43 +335,9 @@ function isFurnitureLikeCategory(category) {
 }
 
 /**
- * Re-check the model's answer against the word lists.
- *
- * This replaces the three near-identical merchant-specific overrides that used
- * to live here (grocery, furniture, and a furniture confidence guard, ~180
- * lines). They each re-implemented substring matching against a private
- * keyword constant; the word lists already express the same knowledge as data
- * and now match it properly — at token boundaries, across German compounds and
- * umlaut spellings, with an explicit tie-break.
- *
- * Only applied when the word lists did not already answer (i.e. on the LLM
- * path), so it costs one extra match per LLM call.
- */
-function applyWordListGuard(expense, suggestion, categories) {
-  const wordListMatch = germanWordLists.matchWordList(expense, categories);
-  if (!wordListMatch) return suggestion;
-  if (wordListMatch.categoryId === suggestion.categoryId) return suggestion;
-
-  return {
-    ...suggestion,
-    categoryId: wordListMatch.categoryId,
-    categoryName: wordListMatch.categoryName,
-    // The word list is deterministic but the model disagreed, so do not claim
-    // more certainty than the weaker of the two.
-    confidence: Math.min(suggestion.confidence, wordListMatch.confidence),
-    reasoning:
-      `${suggestion.reasoning} Heuristic note: the ${wordListMatch.listName} word list ` +
-      `matched "${wordListMatch.keyword}", so the suggestion was mapped to ` +
-      `"${wordListMatch.categoryName}".`,
-    source: 'llm+wordlist',
-  };
-}
-
-/**
  * Down-rank an overconfident non-home classification for a title that is
- * plainly a furniture or household item. Unlike the guard above this does not
- * remap — it only refuses to auto-apply — so it still helps when the Spliit
- * instance has no furniture category at all.
+ * plainly a furniture or household item. It never
+ * remaps, it only refuses to auto-apply.
  */
 function applyTitleSemanticGuard(expense, suggestion, categories) {
   const normalizedTitle = germanWordLists.normalizeText(expense && expense.title);
@@ -411,9 +375,35 @@ function applyTitleSemanticGuard(expense, suggestion, categories) {
 
 // ─── Inference ─────────────────────────────────────────────────────────────────
 
-function isRetryable(err) {
-  if (err.response) return err.response.status >= 500;
-  return RETRYABLE_CODES.includes(err.code) || /timeout/i.test(err.message || '');
+/** An Ollama failure, classified so the batch can tell an outage from a bad answer. */
+class OllamaError extends Error {
+  /**
+   * @param {string} message
+   * @param {'outage'|'timeout'|'server'|'request'} kind
+   */
+  constructor(message, kind) {
+    super(message);
+    this.kind = kind;
+  }
+}
+
+function classify(err) {
+  const status = err.response && err.response.status;
+  if (status) {
+    // 404 is "model not pulled"; like a refused connection it affects every
+    // expense equally and says nothing about this one.
+    if ([401, 403, 404, 502, 503, 504].includes(status)) return 'outage';
+    return status >= 500 ? 'server' : 'request';
+  }
+  if (CONNECTION_CODES.includes(err.code)) return 'outage';
+  if (['ECONNABORTED', 'ETIMEDOUT'].includes(err.code) || /timeout/i.test(err.message || '')) {
+    return 'timeout';
+  }
+  return 'outage';
+}
+
+function errorDetail(err) {
+  return (err.response && err.response.data && err.response.data.error) || err.message;
 }
 
 const sleep = (ms) =>
@@ -426,30 +416,126 @@ const sleep = (ms) =>
 
 /**
  * POST to Ollama, retrying transient failures with backoff.
+ *
+ * A timeout is retried once with twice the time: the usual cause on slow
+ * hardware is the model still being loaded, and repeating the same limit just
+ * fails the same way again.
  */
 async function generate(payload) {
-  const maxRetries = settingsStore.get('ollama.maxRetries') ?? config.ollama.maxRetries;
+  const maxRetries = config.ollama.maxRetries;
+  const timeout = settingsStore.get('ollama.timeoutMs');
   let lastErr;
+  let kind;
+  let timedOut = false;
 
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
     try {
-      return await getClient().post('/api/generate', payload);
+      return await getClient().post('/api/generate', payload, {
+        timeout: timedOut ? timeout * 2 : timeout,
+      });
     } catch (err) {
       lastErr = err;
-      if (attempt === maxRetries || !isRetryable(err)) break;
+      kind = classify(err);
+      const status = err.response && err.response.status;
+      const pointless = kind === 'request' || [401, 403, 404].includes(status);
+      if (attempt === maxRetries || pointless || (kind === 'timeout' && timedOut)) break;
+      if (kind === 'timeout') timedOut = true;
       const waitMs = 500 * 2 ** attempt;
       console.warn(
-        `[Ollama] ${err.message} — retrying in ${waitMs}ms (attempt ${attempt + 2}/${maxRetries + 1})`
+        `[Ollama] ${errorDetail(err)} — retrying in ${waitMs}ms (attempt ${attempt + 2}/${maxRetries + 1})`
       );
       await sleep(waitMs);
     }
   }
 
-  const detail =
-    lastErr.response && lastErr.response.data && lastErr.response.data.error
-      ? lastErr.response.data.error
-      : lastErr.message;
-  throw new Error(`Ollama request failed: ${detail}`);
+  throw new OllamaError(`Ollama request failed: ${errorDetail(lastErr)}`, kind);
+}
+
+/**
+ * Ask the model, working around two things that otherwise fail every request:
+ * an Ollama too old for schemas, and an answer cut off by the token limit.
+ */
+async function askModel(prompt, selectable) {
+  const numPredict = settingsStore.get('ollama.numPredict');
+  const payload = {
+    model: settingsStore.get('ollama.model'),
+    prompt,
+    stream: false,
+    // "Thinking" models (qwen3, deepseek-r1, …) otherwise spend the whole token
+    // budget thinking and return an empty answer.
+    think: false,
+    format: settingsStore.get('ollama.useStructuredOutput')
+      ? buildResponseSchema(selectable)
+      : 'json',
+    keep_alive: settingsStore.get('ollama.keepAlive'),
+    options: {
+      temperature: settingsStore.get('ollama.temperature'),
+      num_predict: numPredict,
+      num_ctx: settingsStore.get('ollama.numCtx'),
+    },
+  };
+
+  let response;
+  try {
+    response = await generate(payload);
+  } catch (err) {
+    if (err.kind === 'request' && /think/i.test(err.message)) {
+      delete payload.think;
+      return parseModelPayload(getRawModelText((await generate(payload)).data));
+    }
+    if (
+      typeof payload.format !== 'object' ||
+      err.kind !== 'request' ||
+      !/format/i.test(err.message)
+    ) {
+      throw err;
+    }
+    console.warn('[Ollama] This version does not accept a response schema; using JSON mode.');
+    payload.format = 'json';
+    response = await generate(payload);
+  }
+
+  try {
+    return parseModelPayload(getRawModelText(response.data));
+  } catch (err) {
+    if (!response.data || response.data.done_reason !== 'length') throw err;
+    payload.options = { ...payload.options, num_predict: numPredict * 4 };
+    response = await generate(payload);
+    try {
+      return parseModelPayload(getRawModelText(response.data));
+    } catch {
+      throw new Error(
+        `The answer was cut off after ${numPredict * 4} tokens. Raise "Max tokens" in the settings.`
+      );
+    }
+  }
+}
+
+/** Accept 0.85, "0.85", 85 and "85%": small models use all of them. */
+function parseConfidence(raw) {
+  let value = parseFloat(String(raw).replace(',', '.'));
+  const percent = /%/.test(String(raw)) || (value >= 2 && value <= 100);
+  if (percent) value /= 100;
+  if (!Number.isFinite(value) || value < 0 || value > 1) {
+    throw new Error(`Invalid confidence in Ollama response: ${raw}`);
+  }
+  return value;
+}
+
+function resolveModelCategory(parsed, categories) {
+  const name = String(parsed.categoryName ?? '')
+    .trim()
+    .toLowerCase();
+  const id = parseInt(parsed.categoryId, 10);
+  const found =
+    (name && categories.find((c) => c.name.toLowerCase() === name)) ||
+    categories.find((c) => c.id === id);
+  if (!found) {
+    throw new Error(
+      `Ollama returned invalid category reference: id=${parsed.categoryId}, name="${parsed.categoryName}"`
+    );
+  }
+  return found;
 }
 
 /**
@@ -472,63 +558,25 @@ async function suggestCategory(expense, categories, opts = {}) {
     }
   }
 
-  const prompt = buildPrompt(expense, categories);
-  const payload = {
-    model: settingsStore.get('ollama.model'),
-    prompt,
-    stream: false,
-    // Constrain decoding to the response contract rather than to "some JSON".
-    format: settingsStore.get('ollama.useStructuredOutput') ? OLLAMA_RESPONSE_SCHEMA : 'json',
-    // Ollama's default keep_alive (5m) is shorter than the default scheduler
-    // interval (15m), so the model was evicted and re-read from disk before
-    // every batch — the dominant cost on a CPU-only box.
-    keep_alive: settingsStore.get('ollama.keepAlive'),
-    options: {
-      temperature: settingsStore.get('ollama.temperature'),
-      num_predict: settingsStore.get('ollama.numPredict'),
-      num_ctx: settingsStore.get('ollama.numCtx'),
-    },
-  };
-
-  const response = await generate(payload);
-  const parsed = parseModelPayload(getRawModelText(response.data));
-
-  const categoryId = parseInt(parsed.categoryId, 10);
-  const categoryName = typeof parsed.categoryName === 'string' ? parsed.categoryName.trim() : '';
-  const confidence = parseFloat(parsed.confidence);
-
-  if (!categoryName) {
-    throw new Error(`Invalid categoryName in Ollama response: ${parsed.categoryName}`);
-  }
-  if (!Number.isFinite(confidence) || confidence < 0 || confidence > 1) {
-    throw new Error(`Invalid confidence in Ollama response: ${parsed.confidence}`);
-  }
-  if (typeof parsed.reasoning !== 'string') {
-    throw new Error(`Invalid reasoning in Ollama response: ${parsed.reasoning}`);
-  }
-
-  const categoryEntryByName = categories.find((c) => c.name === categoryName);
-  const categoryEntryById = categories.find((c) => c.id === categoryId);
-  const resolvedCategory = categoryEntryByName || categoryEntryById;
-  if (!resolvedCategory) {
-    throw new Error(
-      `Ollama returned invalid category reference: id=${parsed.categoryId}, name="${categoryName}"`
-    );
-  }
+  const selectable = selectableCategories(categories);
+  const parsed = await askModel(buildPrompt(expense, categories), selectable);
+  const category = resolveModelCategory(parsed, categories);
+  const noFit = !selectable.includes(category);
 
   const baseSuggestion = {
-    categoryId: resolvedCategory.id,
-    categoryName: resolvedCategory.name,
-    confidence,
-    reasoning: parsed.reasoning,
+    categoryId: category.id,
+    categoryName: category.name,
+    confidence: noFit ? 0 : parseConfidence(parsed.confidence),
+    reasoning: typeof parsed.reasoning === 'string' ? parsed.reasoning : '',
     source: 'llm',
   };
 
-  const guarded = applyTitleSemanticGuard(
-    expense,
-    applyWordListGuard(expense, baseSuggestion, categories),
-    categories
-  );
+  // Word lists that are switched off, or skipped in the playground, must not
+  // steer the result through the back door.
+  const guarded =
+    opts.skipWordLists || !settingsStore.get('wordListsEnabled')
+      ? baseSuggestion
+      : applyTitleSemanticGuard(expense, baseSuggestion, categories);
 
   return { ...guarded, durationMs: Date.now() - startedAt };
 }
@@ -545,11 +593,12 @@ module.exports = {
   extractFirstJsonObject,
   getRawModelText,
   parseModelPayload,
-  isGroceryLikeCategory,
   isFurnitureLikeCategory,
-  applyWordListGuard,
   applyTitleSemanticGuard,
   hasTitleKeyword,
-  OLLAMA_RESPONSE_SCHEMA,
+  buildResponseSchema,
+  selectableCategories,
+  sameModel,
+  OllamaError,
   TEMPLATE_PLACEHOLDERS,
 };

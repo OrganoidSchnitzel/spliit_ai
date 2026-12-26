@@ -163,3 +163,55 @@ advisory that landed since.
   word-list confidence, which stopped being true in 1.1.
 - **Prettier added** alongside ESLint, and wired into `npm run lint` so CI
   checks formatting. The reformat is a separate commit.
+
+## 1.2.0
+
+Fixes for failures seen in real use. Most were invisible to the previous tests, which
+mocked the database with categories that lacked Spliit's id 0.
+
+### Expenses that were never categorized
+
+- **Outages no longer use up attempts.** While Ollama was down, restarting or missing its
+  model, every run counted as a failed attempt; after four, an expense was given up on for
+  good. A run now stops at the first such error and the dashboard shows the reason.
+- **Upgrading from 1.0 gave up on expenses immediately**, because its old retry log counted
+  as attempts. Expenses affected by this or by outages are released on first start.
+- **Changes now take effect.** A new keyword, or another model, prompt or threshold, had no
+  effect on expenses already waiting or given up on.
+- **A backlog no longer blocks older expenses.** Only the newest 40 were ever considered.
+- **"General" is no longer accepted as an answer.** It is Spliit's marker for uncategorized,
+  so the expense was logged as done and sent to the model again on every run.
+- **The Run button** reported "already in progress" whenever some expense was waiting for a
+  retry, and failed on slow hardware when the run outlasted the browser's timeout.
+
+### Model answers that were thrown away
+
+- Thinking models (qwen3, deepseek-r1) returned an empty answer; thinking is now off.
+- Answers cut off by the token limit are retried with more room.
+- `85`, `"85%"` and differently cased category names are understood.
+- Ollama versions without response schemas fall back to JSON mode.
+- The model reasons before naming a category instead of after, and can only name real ones.
+- After a timeout the retry gets twice the time. `OLLAMA_TIMEOUT_MS` defaults to 120000.
+
+### Wrong categories
+
+- Built-in keywords match whole words unless they are nouns that are safe in compounds:
+  "Mineralwasser" was the water bill, "Stromboli" electricity, "Training" a train ticket.
+- Removed keywords that are ordinary words: `bar` (cash), `roller`, `wasser`, `real`, `hit`,
+  `jet`, `park`, `reparatur`, `mobile` and a few more.
+- Titles naming two things ("Geschenk Ikea") go to the model. Notes no longer trigger lists.
+- Umlauts typed on Apple devices and accents ("Café") are recognised.
+- A category chosen in Spliit during a run is not overwritten, and an expense you set back to
+  "General" is not categorized again.
+
+### Web UI and container
+
+- **The UI works with `API_TOKEN`.** It never sent the token, so setting one locked it out.
+- Dashboard rows preselected "General"; Apply then did nothing useful.
+- A model variant that is not installed is reported, and `llama3.2` is recognised as
+  `llama3.2:latest`.
+- `/api/health` answers within seconds when Ollama hangs; Docker used to mark the container
+  unhealthy.
+- An unreachable database is reported with its reason instead of a blank error.
+- Files left behind by an older image under another uid are re-owned at startup.
+- CI starts the built image before publishing it.

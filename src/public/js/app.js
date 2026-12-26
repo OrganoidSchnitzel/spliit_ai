@@ -81,11 +81,22 @@ function sourceBadge(source) {
 
 /** Fetch JSON and turn a non-2xx into a rejected promise carrying the message. */
 async function api(path, options = {}) {
+  const headers = {};
+  if (options.body) headers['Content-Type'] = 'application/json';
+  const token = readToken();
+  if (token) headers['X-Api-Token'] = token;
+
   const res = await fetch(path, {
-    headers: options.body ? { 'Content-Type': 'application/json' } : undefined,
     ...options,
+    headers,
     body: options.body ? JSON.stringify(options.body) : undefined,
   });
+
+  if (res.status === 401) {
+    // Ask once and retry; everything that failed meanwhile shares the answer.
+    if (await askForToken(token)) return api(path, options);
+    throw new Error('This server needs an API token.');
+  }
 
   let payload = {};
   try {
@@ -95,6 +106,38 @@ async function api(path, options = {}) {
   }
   if (!res.ok) throw new Error(payload.error || `${res.status} ${res.statusText}`);
   return payload;
+}
+
+const TOKEN_KEY = 'spliit-ai-token';
+let sessionToken = null; // used when the browser refuses localStorage
+
+function readToken() {
+  try {
+    return localStorage.getItem(TOKEN_KEY) || sessionToken;
+  } catch {
+    return sessionToken;
+  }
+}
+
+/** Requests run in parallel, so several can be rejected at once: ask only once. */
+let tokenDeclined = false;
+function askForToken(rejected) {
+  if (readToken() !== rejected) return true; // another request already got a new one
+  if (tokenDeclined) return false;
+  const entered = window.prompt(
+    rejected ? 'That API token was rejected. Try again:' : 'API token (API_TOKEN of this server):'
+  );
+  if (!entered || !entered.trim()) {
+    tokenDeclined = true;
+    return false;
+  }
+  sessionToken = entered.trim();
+  try {
+    localStorage.setItem(TOKEN_KEY, sessionToken);
+  } catch {
+    // Kept for this page view only.
+  }
+  return true;
 }
 
 // ─── Toasts ────────────────────────────────────────────────────────────────────
@@ -233,6 +276,11 @@ async function ensureCategories(force = false) {
   return allCategories;
 }
 
+/** `Number(null)` is 0, which is Spliit's "General": no selection is not id 0. */
+function isCategory(category, id) {
+  return id != null && id !== '' && Number(category.id) === Number(id);
+}
+
 /**
  * Every option for a category <select>, led by a placeholder.
  *
@@ -244,7 +292,7 @@ function categoryOptions(selectedId) {
   const options = allCategories
     .map(
       (c) =>
-        `<option value="${esc(c.id)}"${Number(c.id) === Number(selectedId) ? ' selected' : ''}>` +
+        `<option value="${esc(c.id)}"${isCategory(c, selectedId) ? ' selected' : ''}>` +
         `[${esc(c.grouping)}] ${esc(c.name)}</option>`
     )
     .join('');
@@ -264,7 +312,7 @@ function categoryOptions(selectedId) {
  * the low-power hardware this is aimed at.
  */
 function lazyCategoryOptions(selectedId) {
-  const selected = allCategories.find((c) => Number(c.id) === Number(selectedId));
+  const selected = allCategories.find((c) => isCategory(c, selectedId));
   const placeholder = `<option value=""${selected ? '' : ' selected'}>— pick a category —</option>`;
   if (!selected) return placeholder;
   return (
@@ -299,7 +347,7 @@ async function loadDashboard() {
   try {
     const [health, uncat] = await Promise.all([
       api('/api/health'),
-      api('/api/expenses/uncategorized'),
+      api('/api/expenses/uncategorized?limit=100'),
     ]);
     await ensureCategories();
 
@@ -377,13 +425,17 @@ function renderLastRun(lastRun) {
     return;
   }
   card.hidden = false;
+  const errorEl = document.getElementById('last-run-error');
+  errorEl.hidden = !lastRun.error;
+  errorEl.textContent = lastRun.error ? `Stopped early: ${lastRun.error}` : '';
   const cells = [
     ['Processed', lastRun.processed],
     ['Applied', lastRun.applied],
     ['Needs review', lastRun.lowConfidence],
     ['Errors', lastRun.errors],
-    ['Waiting on backoff', lastRun.skipped],
-    ['Parked', lastRun.parked],
+    ['Queued for next run', lastRun.remaining],
+    ['Waiting for retry', lastRun.skipped],
+    ['Need you', lastRun.parked],
     ['Took', fmtDuration(lastRun.durationMs)],
     ['Finished', fmtDateTime(lastRun.finishedAt)],
   ];
@@ -466,17 +518,41 @@ document
   .getElementById('btn-refresh-dashboard')
   .addEventListener('click', (e) => withButton(e.currentTarget, '↻ …', loadDashboard));
 
+function describeRun(run) {
+  if (run.error && !run.processed) return `Run failed: ${run.error}`;
+  const parts = [
+    `Processed ${run.processed}`,
+    `applied ${run.applied}`,
+    `review ${run.lowConfidence}`,
+    `errors ${run.errors}`,
+  ];
+  if (run.dryRun) parts.push(`dry run ${run.dryRun}`);
+  if (run.remaining) parts.push(`${run.remaining} queued for the next run`);
+  if (run.error) parts.push(`stopped early: ${run.error}`);
+  return parts.join(' · ');
+}
+
+/**
+ * Start a run in the background and wait for it by polling. Holding one
+ * request open for the whole run hit browser and proxy timeouts on slow
+ * hardware, which showed up as a failure while the run was still going.
+ */
+async function runBatchAndWait() {
+  await api('/api/process', { method: 'POST', body: { background: true, force: true } });
+  loadDashboard();
+  for (;;) {
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    const status = await api('/api/process/status');
+    if (!status.running) return status.lastRun;
+  }
+}
+
 document.getElementById('btn-run-batch').addEventListener('click', (e) =>
   withButton(e.currentTarget, '⏳ Running…', async () => {
     try {
-      const res = await api('/api/process', { method: 'POST', body: {} });
-      const s = res.stats;
-      toast(
-        `Processed ${s.processed} · applied ${s.applied} · review ${s.lowConfidence} · errors ${s.errors}` +
-          (s.skipped ? ` · ${s.skipped} waiting on backoff` : ''),
-        s.errors > 0 ? 'warn' : 'success',
-        9000
-      );
+      const run = await runBatchAndWait();
+      const type = run.error ? 'error' : run.errors > 0 ? 'warn' : 'success';
+      toast(describeRun(run), type, 9000);
     } catch (err) {
       toast(err.message, 'error');
     }
@@ -519,7 +595,10 @@ document.getElementById('pg-title').addEventListener('input', updateSuggestEnabl
 
 async function loadPlayground() {
   try {
-    const [uncat] = await Promise.all([api('/api/expenses/uncategorized'), ensureCategories()]);
+    const [uncat] = await Promise.all([
+      api('/api/expenses/uncategorized?limit=100'),
+      ensureCategories(),
+    ]);
     const expenses = uncat.expenses || [];
 
     document.getElementById('pg-expense-select').innerHTML =
@@ -1079,6 +1158,12 @@ document.getElementById('btn-settings-reset-all').addEventListener('click', asyn
 
 // ─── Models ────────────────────────────────────────────────────────────────────
 
+/** Ollama treats a name without a tag as ":latest". */
+function isSameModel(a, b) {
+  const full = (name) => (name.includes(':') ? name : `${name}:latest`).toLowerCase();
+  return full(a) === full(b);
+}
+
 function renderModels(payload, current) {
   const container = document.getElementById('model-list');
   if (!payload.ok) {
@@ -1089,17 +1174,17 @@ function renderModels(payload, current) {
   const installed = payload.models || [];
   const rows = installed.map(
     (name) => `
-    <div class="model-row ${name === current ? 'is-current' : ''}">
+    <div class="model-row ${isSameModel(name, current) ? 'is-current' : ''}">
       <span class="model-name">${esc(name)}</span>
       ${
-        name === current
+        isSameModel(name, current)
           ? '<span class="pill">in use</span>'
           : `<button type="button" class="btn btn-sm btn-secondary js-use-model" data-model="${esc(name)}">Use this</button>`
       }
     </div>`
   );
 
-  if (!installed.includes(current)) {
+  if (!installed.some((name) => isSameModel(name, current))) {
     rows.unshift(
       `<div class="model-row"><span class="model-name">${esc(current)}</span>
         <span class="badge badge-low">configured but not pulled</span></div>`
@@ -1223,14 +1308,14 @@ function renderKeywords(listName) {
     `Maps to: ${data.targetCategoryNames.join(' → ')}`;
 
   const manual = new Set(data.manualKeywords || []);
+  const wholeWord = new Set(data.wholeWordKeywords || []);
   document.getElementById('keyword-list').innerHTML = data.keywords
     .map((kw) => {
       const isManual = manual.has(kw);
-      const short = !kw.includes(' ') && kw.length < 5;
       return `
         <span class="keyword-item ${isManual ? 'is-manual' : ''}">
           <span class="keyword-text">${esc(kw)}</span>
-          ${short ? '<span class="kw-note" title="Only matches as a whole word">whole word</span>' : ''}
+          ${wholeWord.has(kw) ? '<span class="kw-note" title="Only matches as a whole word">whole word</span>' : ''}
           <button class="btn-remove-keyword js-remove-keyword" data-keyword="${esc(kw)}"
                   aria-label="Remove ${esc(kw)}">✕</button>
         </span>`;

@@ -158,12 +158,12 @@ function build(env) {
       model: get('OLLAMA_MODEL', 'llama3.2'),
       timeoutMs: attempt(
         () =>
-          parseNumber('OLLAMA_TIMEOUT_MS', get('OLLAMA_TIMEOUT_MS', '60000'), {
+          parseNumber('OLLAMA_TIMEOUT_MS', get('OLLAMA_TIMEOUT_MS', '120000'), {
             min: 1000,
             max: 600000,
             integer: true,
           }),
-        60000
+        120000
       ),
       // How long Ollama keeps the model resident after a request. The default
       // (5m) is shorter than the default scheduler interval (15m), which means

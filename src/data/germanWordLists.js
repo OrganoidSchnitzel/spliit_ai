@@ -24,8 +24,6 @@ const wordLists = {
       'kaufland',
       'netto',
       'penny',
-      'real',
-      'hit',
       'tegut',
       'famila',
       'marktkauf',
@@ -34,6 +32,8 @@ const wordLists = {
       'norma',
       'supermarkt',
       'lebensmittel',
+      'real markt',
+      'hit markt',
     ],
   },
   restaurants: {
@@ -58,6 +58,10 @@ const wordLists = {
       'starbucks',
       'mensa',
       'kantine',
+      'uber eats',
+      'ubereats',
+      'lieferando',
+      'wolt',
     ],
   },
   liquor: {
@@ -68,7 +72,6 @@ const wordLists = {
       'spirituosen',
       'liquor',
       'wine shop',
-      'bar',
       'pub',
       'kneipe',
     ],
@@ -81,7 +84,6 @@ const wordLists = {
       'shell',
       'aral',
       'esso',
-      'jet',
       'bp',
       'agip',
       'totalenergies',
@@ -93,6 +95,7 @@ const wordLists = {
       'fuel',
       'benzin',
       'diesel',
+      'jet tankstelle',
     ],
   },
   publicTransport: {
@@ -118,6 +121,10 @@ const wordLists = {
       'u-bahn',
       'straßenbahn',
       'tram',
+      'bahnticket',
+      'bahnfahrt',
+      'bahncard',
+      'deutschlandticket',
     ],
   },
   taxi: {
@@ -150,8 +157,12 @@ const wordLists = {
       'parkhaus',
       'parking',
       'parkplatz',
-      'park',
       'tiefgarage',
+      'parken',
+      'parkticket',
+      'parkschein',
+      'parkgebühr',
+      'parkgebühren',
     ],
   },
   plane: {
@@ -166,6 +177,9 @@ const wordLists = {
       'flug',
       'airport',
       'flughafen',
+      'flüge',
+      'flugticket',
+      'flugtickets',
     ],
   },
   bicycle: {
@@ -204,7 +218,6 @@ const wordLists = {
       'moebel',
       'möbelhaus',
       'poco',
-      'roller',
       'höffner',
       'segmüller',
       'xxxlutz',
@@ -226,6 +239,7 @@ const wordLists = {
       'lampe',
       'stuhl',
       'tisch',
+      'möbel roller',
     ],
   },
   electronics: {
@@ -238,9 +252,9 @@ const wordLists = {
       'cyberport',
       'notebooksbilliger',
       'alternate',
-      'apple',
       'samsung',
       'elektronik',
+      'apple store',
     ],
   },
   householdSupplies: {
@@ -252,7 +266,6 @@ const wordLists = {
       'drogerie',
       'drugstore',
       'haushaltswaren',
-      'reinigung',
       'cleaning supplies',
     ],
   },
@@ -264,7 +277,6 @@ const wordLists = {
       'tierarzt',
       'veterinary',
       'tierbedarf',
-      'pet',
       'haustier',
     ],
   },
@@ -272,8 +284,6 @@ const wordLists = {
     targetCategoryNames: ['Maintenance', 'Home'],
     keywords: [
       'handwerker',
-      'reparatur',
-      'repair',
       'maintenance',
       'wartung',
       'instandhaltung',
@@ -302,7 +312,6 @@ const wordLists = {
     targetCategoryNames: ['Services', 'Home'],
     keywords: [
       'gartenpflege',
-      'gebäudereinigung',
       'schornsteinfeger',
       'hausmeister',
       'home service',
@@ -328,6 +337,10 @@ const wordLists = {
       'concert',
       'konzert',
       'streaming',
+      'kinokarten',
+      'kinobesuch',
+      'kinoticket',
+      'kinotickets',
     ],
   },
   games: {
@@ -478,6 +491,10 @@ const wordLists = {
       'vattenfall',
       'stadtwerke',
       'energieversorger',
+      'stromrechnung',
+      'stromkosten',
+      'stromabschlag',
+      'stromanbieter',
     ],
   },
   heatGas: {
@@ -493,10 +510,11 @@ const wordLists = {
   water: {
     targetCategoryNames: ['Water', 'Utilities'],
     keywords: [
-      'wasser',
-      'water',
       'wasserwerk',
       'wasserbetrieb',
+      'wasserrechnung',
+      'wasserkosten',
+      'abwasser',
     ],
   },
   internet: {
@@ -510,12 +528,8 @@ const wordLists = {
       'phone',
       'internet',
       'mobilfunk',
-      'mobile',
-      'kabel',
-      'cable',
-      'tv',
-      'netflix',
-      'streaming',
+      'kabelanschluss',
+      'handyvertrag',
     ],
   },
   trash: {
@@ -557,6 +571,28 @@ const wordLists = {
   },
 };
 
+/**
+ * Built-in keywords that may also match as part of a longer word.
+ *
+ * Everything else matches as a whole word only. Applying the compound rule to
+ * every keyword turned "Mineralwasser" into the water bill, "Stromboli" into
+ * electricity, "Training" into a train ticket and "normal" into the
+ * supermarket Norma, so a word has to earn its place here.
+ */
+const COMPOUND_STEMS = new Set(
+  [
+    'supermarkt', 'lebensmittel', 'bäckerei', 'restaurant', 'getränkemarkt', 'tankstelle',
+    'parkhaus', 'parkplatz', 'tiefgarage', 'flughafen', 'fahrrad', 'werkstatt', 'autovermietung',
+    'möbel', 'schrank', 'kommode', 'schreibtisch', 'sessel', 'matratze', 'couch', 'lampe',
+    'elektronik', 'drogerie', 'tierarzt', 'tierbedarf', 'haustier', 'handwerker', 'wartung',
+    'hotel', 'unterkunft', 'konzert', 'theater', 'museum', 'stadion', 'sport', 'kleidung',
+    'apotheke', 'krankenhaus', 'klinik', 'zahnarzt', 'physiotherapie', 'versicherung',
+    'geschenk', 'blumen', 'universität', 'bildung', 'seminar', 'schule', 'kindergarten',
+    'kinderbetreuung', 'spende', 'steuer', 'heizung', 'fernwärme', 'telefon', 'internet',
+    'mobilfunk', 'abfall', 'entsorgung', 'werkzeug', 'baumarkt',
+  ].map(normalizeText)
+);
+
 const COMPOUND_MIN_LENGTH = 5;
 const COMPOUND_SUFFIX_MIN_LENGTH = 6;
 const MIN_KEYWORD_LENGTH = 2;
@@ -594,11 +630,17 @@ function escapeRegex(value) {
  */
 function normalizeText(value) {
   return String(value || '')
+    // Apple devices often send "ö" as "o" plus a combining mark (NFD). Compose
+    // first, or the umlaut rules below never see it.
+    .normalize('NFC')
     .toLowerCase()
     .replace(/ä/g, 'ae')
     .replace(/ö/g, 'oe')
     .replace(/ü/g, 'ue')
     .replace(/ß/g, 'ss')
+    // Drop remaining accents: "Café" and "Cafe" are the same word.
+    .normalize('NFD')
+    .replace(/\p{M}+/gu, '')
     .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -612,45 +654,37 @@ function normalizeKeyword(keyword) {
 /**
  * Does `keyword` occur in `haystack` in a way that should count as a match?
  *
- * Plain `String.includes` is not usable here: it matched "bar" inside
- * "Bargeld", "jet" inside "Jetzt" and "real" inside "Cereal", and because a
- * word-list hit is auto-applied, those wrote wrong categories straight into
- * the user's Spliit database.
+ * A word-list hit is applied without review, so matching is deliberately
+ * strict: whole words, or — where `compound` allows it — a German compound
+ * containing the keyword at its start (5+ characters) or end (6+).
  *
- * Matching therefore runs at token boundaries. Keywords of 5+ characters may
- * also match the *start* of a longer token, because German compounds words
- * freely ("Tankstellenrechnung", "Supermarkteinkauf"); shorter keywords must
- * be a whole token, where a chance collision is far less likely.
- *
- * @param {string} haystack - normalized title + notes
+ * @param {string} haystack - normalized title
  * @param {string} keyword  - normalized keyword
- * @returns {{ keyword: string, score: number, kind: string, confidence: number } | null}
+ * @param {{ compound?: boolean }} [opts]
  */
-function matchKeyword(haystack, keyword) {
+function matchKeyword(haystack, keyword, { compound = true } = {}) {
   if (!keyword) return null;
 
   const isPhrase = keyword.includes(' ');
   const escaped = escapeRegex(keyword);
-  const exact = new RegExp(`(?:^|\\s)${escaped}(?=\\s|$)`, 'u').test(haystack);
+  const find = (pattern) => {
+    const m = new RegExp(pattern, 'u').exec(haystack);
+    return m ? m.index + m[0].length - keyword.length : -1;
+  };
 
   let kind = null;
-  if (exact) {
+  let start = find(`(?:^|\\s)${escaped}(?=\\s|$)`);
+  if (start >= 0) {
     if (isPhrase) kind = 'phrase';
     else if (keyword.length >= COMPOUND_MIN_LENGTH) kind = 'exactLong';
     else if (keyword.length === 4) kind = 'exactMedium';
     else kind = 'exactShort';
-  } else if (!isPhrase && keyword.length >= COMPOUND_MIN_LENGTH) {
-    // German compounds run in both directions: "Tankstellenrechnung" has the
-    // keyword at the head, "Kleiderschrank" at the tail. Tail matching needs a
-    // longer keyword to stay safe — "regal" would otherwise match "Portugal".
-    if (new RegExp(`(?:^|\\s)${escaped}`, 'u').test(haystack)) {
-      kind = 'compound';
-    } else if (
-      keyword.length >= COMPOUND_SUFFIX_MIN_LENGTH &&
-      new RegExp(`${escaped}(?=\\s|$)`, 'u').test(haystack)
-    ) {
-      kind = 'compound';
+  } else if (compound && !isPhrase && keyword.length >= COMPOUND_MIN_LENGTH) {
+    start = find(`(?:^|\\s)${escaped}`);
+    if (start < 0 && keyword.length >= COMPOUND_SUFFIX_MIN_LENGTH) {
+      start = find(`${escaped}(?=\\s|$)`);
     }
+    if (start >= 0) kind = 'compound';
   }
 
   if (!kind) return null;
@@ -658,10 +692,28 @@ function matchKeyword(haystack, keyword) {
   return {
     keyword,
     // Longer, more specific keywords win over short generic ones.
-    score: keyword.replace(/\s+/g, '').length + (kind === 'phrase' ? 2 : 0) + (exact ? 1 : 0),
+    score:
+      keyword.replace(/\s+/g, '').length +
+      (kind === 'phrase' ? 2 : 0) +
+      (kind === 'compound' ? 0 : 1),
     kind,
     confidence: CONFIDENCE[kind],
+    start,
+    end: start + keyword.length,
   };
+}
+
+/** May this keyword match inside compounds? Yours may; built-ins only if listed. */
+function allowsCompound(listName, normalized) {
+  return COMPOUND_STEMS.has(normalized) || isManual(listName, normalized);
+}
+
+function hasKeyword(listName, normalized) {
+  return wordLists[listName].keywords.some((k) => normalizeKeyword(k) === normalized);
+}
+
+function isManual(listName, normalized) {
+  return !!manualKeywords[listName] && manualKeywords[listName].includes(normalized);
 }
 
 /** Resolve a list's target names against the categories present in Spliit. */
@@ -681,20 +733,33 @@ function resolveCategory(listData, categories) {
  * Returns all candidates so the UI can explain a decision, plus the winner and
  * whether the result was discarded as ambiguous.
  *
- * @param {{ title?: string, notes?: string }} expense
+ * @param {{ title?: string }} expense
  * @param {Array<{ id: number, grouping: string, name: string }>} categories
  */
 function evaluate(expense, categories) {
-  const haystack = normalizeText(`${expense.title || ''} ${expense.notes || ''}`);
-  const candidates = [];
+  // Title only. Notes are free text ("paid cash", "hotel around the corner"),
+  // where a keyword says little about the expense; the model still sees them.
+  const haystack = normalizeText(expense.title);
+  let candidates = [];
 
   if (!haystack) return { match: null, candidates, ambiguous: false };
 
   for (const [listName, listData] of Object.entries(wordLists)) {
     let best = null;
     for (const keyword of listData.keywords) {
-      const hit = matchKeyword(haystack, normalizeKeyword(keyword));
-      if (hit && (!best || hit.score > best.score)) best = hit;
+      const normalized = normalizeKeyword(keyword);
+      const hit = matchKeyword(haystack, normalized, {
+        compound: allowsCompound(listName, normalized),
+      });
+      if (!hit) continue;
+      hit.manual = isManual(listName, normalized);
+      if (
+        !best ||
+        Number(hit.manual) - Number(best.manual) > 0 ||
+        (hit.manual === best.manual && hit.score > best.score)
+      ) {
+        best = hit;
+      }
     }
     if (!best) continue;
 
@@ -707,6 +772,9 @@ function evaluate(expense, categories) {
       kind: best.kind,
       score: best.score,
       confidence: best.confidence,
+      manual: best.manual,
+      start: best.start,
+      end: best.end,
       categoryId: category.id,
       categoryName: category.name,
     });
@@ -714,21 +782,27 @@ function evaluate(expense, categories) {
 
   if (candidates.length === 0) return { match: null, candidates, ambiguous: false };
 
+  // Keywords you added yourself outrank the built-in lists.
+  if (candidates.some((c) => c.manual)) candidates = candidates.filter((c) => c.manual);
+
   candidates.sort((a, b) => b.score - a.score || b.confidence - a.confidence);
   const [winner] = candidates;
 
-  // "Hotel Total" matches both the hotel list and the fuel brand Total with
-  // equal weight. Guessing would be worse than asking the model, so an
-  // unbroken tie between different categories falls through to the LLM.
-  const tied = candidates.filter(
-    (c) => c.score === winner.score && c.categoryId !== winner.categoryId
+  // Two different words pointing at two categories ("Flug und Hotel", "Geschenk
+  // Ikea") is a question of meaning, which keyword length cannot answer: leave
+  // it to the model. A shorter keyword inside the winning one does not count,
+  // so "Uber Eats" is not contested by "Uber".
+  const rivals = candidates.filter(
+    (c) =>
+      c.categoryId !== winner.categoryId &&
+      (c.score === winner.score || c.start < winner.start || c.end > winner.end)
   );
-  if (tied.length > 0) {
+  if (rivals.length > 0) {
     return {
       match: null,
       candidates,
       ambiguous: true,
-      ambiguousBetween: [winner, ...tied].map((c) => c.categoryName),
+      ambiguousBetween: [...new Set([winner, ...rivals].map((c) => c.categoryName))],
     };
   }
 
@@ -771,7 +845,7 @@ function matchWordList(expense, categories) {
 function explain(expense, categories) {
   const result = evaluate(expense, categories || []);
   return {
-    normalized: normalizeText(`${expense.title || ''} ${expense.notes || ''}`),
+    normalized: normalizeText(expense.title),
     match: result.match,
     candidates: result.candidates,
     ambiguous: result.ambiguous,
@@ -849,7 +923,7 @@ function loadPersisted() {
     for (const raw of keywords) {
       const normalized = normalizeKeyword(raw);
       if (!normalized) continue;
-      if (!wordLists[listName].keywords.includes(normalized)) {
+      if (!hasKeyword(listName, normalized)) {
         wordLists[listName].keywords.push(normalized);
       }
       mergeInto(manualKeywords, listName, normalized);
@@ -895,6 +969,10 @@ function getWordLists() {
     out[listName] = {
       targetCategoryNames: data.targetCategoryNames,
       keywords: [...data.keywords],
+      wholeWordKeywords: data.keywords.filter((k) => {
+        const normalized = normalizeKeyword(k);
+        return normalized.length < COMPOUND_MIN_LENGTH || !allowsCompound(listName, normalized);
+      }),
       manualKeywords: manualKeywords[listName] ? [...manualKeywords[listName]] : [],
       removedKeywords: removedKeywords[listName] ? [...removedKeywords[listName]] : [],
     };
@@ -940,7 +1018,7 @@ function addKeyword(listName, keyword) {
   }
 
   const normalized = validateKeyword(keyword);
-  if (wordLists[listName].keywords.includes(normalized)) {
+  if (hasKeyword(listName, normalized)) {
     throw Object.assign(
       new Error(`"${normalized}" is already in ${listName}`),
       { statusCode: 409 }

@@ -30,10 +30,10 @@ if [ "$(id -u)" = "0" ]; then
 
   mkdir -p "$DATA_DIR"
 
-  # Only chown when it is actually wrong; on a large data directory a
-  # recursive chown on every boot is wasted work.
-  CURRENT=$(stat -c '%u:%g' "$DATA_DIR" 2>/dev/null || echo "")
-  if [ "$CURRENT" != "$PUID:$PGID" ]; then
+  # Only chown when something is actually wrong. Check the files too, not just
+  # the directory: a database left behind by an older image under another uid
+  # is unreadable or read-only even when the directory itself looks right.
+  if [ -n "$(find "$DATA_DIR" \( ! -user "$PUID" -o ! -group "$PGID" \) 2>/dev/null | head -n 1)" ]; then
     echo "[Entrypoint] Setting ownership of $DATA_DIR to $PUID:$PGID"
     chown -R "$PUID:$PGID" "$DATA_DIR" 2>/dev/null || \
       echo "[Entrypoint] WARNING: could not chown $DATA_DIR. If the app fails to" \

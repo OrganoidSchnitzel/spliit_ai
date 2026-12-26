@@ -20,9 +20,6 @@ const STATUS = {
   DRY_RUN: 'dry_run',
 };
 
-/** Statuses that mean "this expense still needs another attempt". */
-const RETRYABLE_STATUSES = [STATUS.LOW_CONFIDENCE, STATUS.ERROR];
-
 let stmts = null;
 
 function columnNames(db, table) {
@@ -64,6 +61,15 @@ function init() {
     if (!existing.includes(column)) db.exec(sql);
   }
 
+  // Whether a row still counts as an attempt for the retry backoff. Rows from
+  // before this column existed do not: 1.0 logged a failure every 15 minutes
+  // and 1.1 counted outages, so both had given up on expenses that never got a
+  // fair try. The same goes for expenses 1.1 parked on its own.
+  if (!existing.includes('counts')) {
+    db.exec('ALTER TABLE history ADD COLUMN counts INTEGER NOT NULL DEFAULT 1');
+    if (existing.length) db.exec('UPDATE history SET counts = 0');
+  }
+
   // Without these, every history read is a full scan plus sort, and the table
   // is append-only.
   db.exec(`
@@ -80,6 +86,8 @@ function init() {
       parked_at  TEXT NOT NULL DEFAULT (datetime('now'))
     )
   `);
+
+  db.exec("DELETE FROM parked_expenses WHERE reason LIKE 'No confident category after%'");
 
   stmts = {
     insert: db.prepare(`
@@ -98,14 +106,20 @@ function init() {
     unpark: db.prepare('DELETE FROM parked_expenses WHERE expense_id = ?'),
     parkedIds: db.prepare('SELECT expense_id FROM parked_expenses'),
     attemptState: db.prepare(`
-      SELECT expense_id                                        AS expenseId,
-             COUNT(*)                                          AS attempts,
-             MAX(processed_at)                                 AS lastAttemptAt,
-             (julianday('now') - julianday(MAX(processed_at))) * 24 AS hoursSinceLast
+      SELECT expense_id AS expenseId, title,
+             COUNT(*) AS attempts,
+             (julianday('now') - julianday(MAX(processed_at))) * 24 AS hoursSinceLast,
+             MAX(status = 'dry_run') AS dryRun
       FROM history
-      WHERE status IN (${RETRYABLE_STATUSES.map(() => '?').join(',')})
-      GROUP BY expense_id
+      WHERE counts = 1 AND status IN ('low_confidence', 'error', 'dry_run')
+      GROUP BY expense_id, title
     `),
+    settled: db.prepare(`
+      SELECT DISTINCT expense_id AS expenseId, title FROM history
+      WHERE status = 'manual' OR (status = 'applied' AND category_id <> 0)
+    `),
+    resetAll: db.prepare('UPDATE history SET counts = 0 WHERE counts = 1'),
+    resetOne: db.prepare('UPDATE history SET counts = 0 WHERE counts = 1 AND expense_id = ?'),
     prune: db.prepare("DELETE FROM history WHERE processed_at < datetime('now', ?)"),
   };
 
@@ -148,21 +162,39 @@ function recordResult({
   });
 }
 
+/** State is per title: renaming an expense in Spliit is a reason to look again. */
+const stateKey = (expenseId, title) => `${expenseId}\u0000${title}`;
+
 /**
  * Per-expense retry state, used by the scheduler to skip expenses that were
- * attempted too recently.
- * @returns {Map<string, { attempts: number, lastAttemptAt: string, hoursSinceLast: number }>}
+ * attempted too recently. Look entries up with `stateKey`.
+ * @returns {Map<string, { attempts: number, hoursSinceLast: number, dryRun: boolean }>}
  */
 function getAttemptState() {
-  const map = new Map();
-  for (const row of stmts.attemptState.all(...RETRYABLE_STATUSES)) {
-    map.set(row.expenseId, {
-      attempts: row.attempts,
-      lastAttemptAt: row.lastAttemptAt,
-      hoursSinceLast: row.hoursSinceLast,
-    });
-  }
-  return map;
+  return new Map(
+    stmts.attemptState
+      .all()
+      .map((row) => [
+        stateKey(row.expenseId, row.title),
+        { attempts: row.attempts, hoursSinceLast: row.hoursSinceLast, dryRun: !!row.dryRun },
+      ])
+  );
+}
+
+/**
+ * Expenses that already received a category from this app or by hand. If one
+ * is uncategorized again, somebody reset it in Spliit on purpose.
+ * @returns {Set<string>}
+ */
+function getSettledKeys() {
+  return new Set(stmts.settled.all().map((r) => stateKey(r.expenseId, r.title)));
+}
+
+/** Start the retry backoff over, for one expense or for all of them. */
+function resetAttempts(expenseId) {
+  if (!stmts) return;
+  if (expenseId) stmts.resetOne.run(expenseId);
+  else stmts.resetAll.run();
 }
 
 /** Expense IDs the user parked. */
@@ -175,7 +207,14 @@ function parkExpense(expenseId, reason) {
 }
 
 function unparkExpense(expenseId) {
+  resetAttempts(expenseId);
   return stmts.unpark.run(expenseId).changes > 0;
+}
+
+/** Expenses whose retries are used up (derived, never stored). */
+function getExhaustedKeys() {
+  const max = settingsStore.get('processing.retryBackoffHours').length;
+  return new Set([...getAttemptState()].filter(([, v]) => v.attempts > max).map(([key]) => key));
 }
 
 /**
@@ -208,8 +247,12 @@ function getHistory(opts = {}) {
   const { total } = db.prepare(`SELECT COUNT(*) AS total FROM history ${whereSql}`).get(...params);
 
   const parked = new Set(getParkedExpenseIds());
+  const exhausted = getExhaustedKeys();
   return {
-    rows: rows.map((r) => ({ ...r, is_parked: parked.has(r.expense_id) ? 1 : 0 })),
+    rows: rows.map((r) => ({
+      ...r,
+      is_parked: parked.has(r.expense_id) || exhausted.has(stateKey(r.expense_id, r.title)) ? 1 : 0,
+    })),
     total,
   };
 }
@@ -236,7 +279,7 @@ function getStats() {
     )
     .get();
 
-  const parked = db.prepare('SELECT COUNT(*) AS n FROM parked_expenses').get().n;
+  const parked = getParkedExpenseIds().length + getExhaustedKeys().size;
   return { ...row, parked, avgLlmMs: row.avgLlmMs ? Math.round(row.avgLlmMs) : null };
 }
 
@@ -252,13 +295,13 @@ function getCorrections(limit = 100) {
               (SELECT category_name FROM history p
                 WHERE p.expense_id = m.expense_id
                   AND p.status <> 'manual'
-                  AND p.processed_at <= m.processed_at
-                ORDER BY p.processed_at DESC LIMIT 1) AS suggested,
+                  AND p.id < m.id
+                ORDER BY p.id DESC LIMIT 1) AS suggested,
               (SELECT source FROM history p
                 WHERE p.expense_id = m.expense_id
                   AND p.status <> 'manual'
-                  AND p.processed_at <= m.processed_at
-                ORDER BY p.processed_at DESC LIMIT 1) AS suggested_source
+                  AND p.id < m.id
+                ORDER BY p.id DESC LIMIT 1) AS suggested_source
        FROM history m
        WHERE m.status = 'manual'
        ORDER BY m.processed_at DESC
@@ -294,6 +337,9 @@ module.exports = {
   getStats,
   getCorrections,
   getAttemptState,
+  getSettledKeys,
+  resetAttempts,
+  stateKey,
   getParkedExpenseIds,
   parkExpense,
   unparkExpense,

@@ -24,7 +24,7 @@ const CATEGORIES = [
 
 const EXPENSE = {
   id: 'e-1',
-  title: 'Aldi',
+  title: 'Quibblewick',
   amount: 2000,
   currency: 'EUR',
   notes: null,
@@ -53,7 +53,7 @@ describe('processExpense', () => {
       reasoning: 'r',
       source: 'llm',
     });
-    db.query.mockResolvedValue({ rows: [] });
+    db.query.mockResolvedValue({ rows: [], rowCount: 1 });
 
     const res = await categorizationService.processExpense(EXPENSE, CATEGORIES);
 
@@ -128,7 +128,7 @@ describe('processExpense', () => {
       source: 'wordlist',
       durationMs: 12,
     });
-    db.query.mockResolvedValue({ rows: [] });
+    db.query.mockResolvedValue({ rows: [], rowCount: 1 });
 
     await categorizationService.processExpense(EXPENSE, CATEGORIES);
 
@@ -143,7 +143,10 @@ describe('isDue — retry backoff', () => {
   const backoff = [1, 6, 24];
 
   it('processes an expense that has never been attempted', () => {
-    expect(categorizationService.isDue(undefined, backoff)).toEqual({ due: true, parked: false });
+    expect(categorizationService.isDue(undefined, backoff)).toEqual({
+      due: true,
+      exhausted: false,
+    });
   });
 
   it('defers an expense attempted more recently than the backoff allows', () => {
@@ -151,7 +154,7 @@ describe('isDue — retry backoff', () => {
       categorizationService.isDue({ attempts: 1, hoursSinceLast: 0.5 }, backoff)
     ).toMatchObject({
       due: false,
-      parked: false,
+      exhausted: false,
       waitHours: 1,
     });
   });
@@ -174,7 +177,7 @@ describe('isDue — retry backoff', () => {
       categorizationService.isDue({ attempts: 4, hoursSinceLast: 999 }, backoff)
     ).toMatchObject({
       due: false,
-      parked: true,
+      exhausted: true,
     });
   });
 });
@@ -185,7 +188,7 @@ describe('runBatch', () => {
       if (sql.includes('FROM "Category"')) return Promise.resolve({ rows: categories });
       if (sql.includes('COUNT(*)')) return Promise.resolve({ rows: [{ n: expenses.length }] });
       if (sql.includes('FROM "Expense"')) return Promise.resolve({ rows: expenses });
-      return Promise.resolve({ rows: [] });
+      return Promise.resolve({ rows: [], rowCount: 1 });
     });
   };
 
@@ -199,7 +202,7 @@ describe('runBatch', () => {
     // A failed attempt right now puts the expense inside the first backoff step.
     historyService.recordResult({
       expenseId: 'e-1',
-      title: 'Aldi',
+      title: 'Quibblewick',
       amount: 2000,
       status: 'low_confidence',
     });
@@ -215,7 +218,7 @@ describe('runBatch', () => {
     mockQueries({ expenses: [EXPENSE] });
     historyService.recordResult({
       expenseId: 'e-1',
-      title: 'Aldi',
+      title: 'Quibblewick',
       amount: 2000,
       status: 'low_confidence',
     });
@@ -230,21 +233,20 @@ describe('runBatch', () => {
     expect((await categorizationService.runBatch({ force: true })).processed).toBe(1);
   });
 
-  it('parks an expense once its attempts are exhausted', async () => {
+  it('reports an expense whose attempts are used up', async () => {
     mockQueries({ expenses: [EXPENSE] });
     for (let i = 0; i < 4; i += 1) {
       historyService.recordResult({
         expenseId: 'e-1',
-        title: 'Aldi',
+        title: 'Quibblewick',
         amount: 2000,
         status: 'low_confidence',
       });
     }
-
-    const stats = await categorizationService.runBatch();
-
-    expect(stats.parked).toBe(1);
-    expect(historyService.getParkedExpenseIds()).toContain('e-1');
+    expect((await categorizationService.runBatch()).parked).toBe(1);
+    // Derived from the attempts, not stored, so new settings can undo it.
+    expect(historyService.getParkedExpenseIds()).toHaveLength(0);
+    expect(historyService.getHistory().rows[0].is_parked).toBe(1);
   });
 
   it('refuses to start a second run while one is in flight', async () => {
@@ -259,7 +261,7 @@ describe('runBatch', () => {
     const first = categorizationService.runBatch();
     const second = await categorizationService.runBatch();
 
-    expect(second).toMatchObject({ skipped: true, reason: 'already_running' });
+    expect(second).toMatchObject({ alreadyRunning: true });
 
     release({
       categoryId: 1,
@@ -275,7 +277,7 @@ describe('runBatch', () => {
 
 describe('applyManualCategory', () => {
   it('writes to Spliit and records the correction in history', async () => {
-    db.query.mockResolvedValue({ rows: [] });
+    db.query.mockResolvedValue({ rows: [], rowCount: 1 });
 
     await categorizationService.applyManualCategory(
       EXPENSE,
@@ -295,7 +297,7 @@ describe('applyManualCategory', () => {
   });
 
   it('un-parks a corrected expense', async () => {
-    db.query.mockResolvedValue({ rows: [] });
+    db.query.mockResolvedValue({ rows: [], rowCount: 1 });
     historyService.parkExpense('e-1', 'test');
 
     await categorizationService.applyManualCategory(EXPENSE, { id: 2, name: 'Fuel' });

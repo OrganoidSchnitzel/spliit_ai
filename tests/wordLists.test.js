@@ -2,10 +2,7 @@
 
 const wordLists = require('../src/data/germanWordLists');
 
-const AMBIGUOUS_CATEGORIES = [
-  { id: 10, grouping: 'Entertainment', name: 'Entertainment' },
-  { id: 11, grouping: 'Utilities', name: 'TV/Phone/Internet' },
-];
+const SPLIIT_CATEGORIES = require('./spliitCategories');
 
 const CATEGORIES = [
   { id: 1, grouping: 'Food and Drink', name: 'Groceries' },
@@ -92,20 +89,19 @@ describe('word-list matching: umlaut folding', () => {
 });
 
 describe('word-list matching: ambiguity', () => {
-  it('defers to the LLM when two lists match equally strongly', () => {
-    // "netflix" appears in both the entertainment and the TV/Phone/Internet
-    // lists, so neither wins and guessing would be worse than asking the model.
-    const res = wordLists.explain({ title: 'Netflix' }, AMBIGUOUS_CATEGORIES);
-    expect(res.match).toBeNull();
-    expect(res.ambiguous).toBe(true);
-    expect(res.ambiguousBetween.length).toBeGreaterThan(1);
-  });
+  it.each(['Flug und Hotel', 'Geschenk Ikea', 'Dr. Müller Zahnarzt'])(
+    'defers to the LLM when different words of "%s" point at different categories',
+    (title) => {
+      const res = wordLists.explain({ title }, SPLIIT_CATEGORIES);
+      expect(res.match).toBeNull();
+      expect(res.ambiguous).toBe(true);
+    }
+  );
 
-  it('does not call a decisive win ambiguous', () => {
-    // A phrase match outscores a lone token, so this resolves cleanly.
-    const res = wordLists.explain({ title: 'Hotel Total Tankstelle' }, CATEGORIES);
+  it('does not let a keyword inside the winning one contest it', () => {
+    const res = wordLists.explain({ title: 'Uber Eats Bestellung' }, SPLIIT_CATEGORIES);
     expect(res.ambiguous).toBe(false);
-    expect(res.match.categoryName).toBe('Gas/Fuel');
+    expect(res.match.categoryName).toBe('Dining Out');
   });
 
   it('prefers the longer, more specific keyword when scores differ', () => {
@@ -144,7 +140,7 @@ describe('keyword editing', () => {
   });
 
   it('rejects a duplicate', () => {
-    expect(() => wordLists.addKeyword('liquor', 'kneipe')).toThrow(/already in/);
+    expect(() => wordLists.addKeyword('liquor', 'pub')).toThrow(/already in/);
   });
 
   it('rejects an unknown list', () => {
@@ -156,22 +152,60 @@ describe('keyword editing', () => {
   });
 
   it('removes a built-in keyword and records the removal so it stays gone', () => {
-    const res = wordLists.removeKeyword('liquor', 'bar');
+    const res = wordLists.removeKeyword('liquor', 'kneipe');
     expect(res).toMatchObject({ ok: true, wasManual: false });
-    expect(wordLists.getWordLists().liquor.keywords).not.toContain('bar');
-    expect(wordLists.getWordLists().liquor.removedKeywords).toContain('bar');
+    expect(wordLists.getWordLists().liquor.keywords).not.toContain('kneipe');
+    expect(wordLists.getWordLists().liquor.removedKeywords).toContain('kneipe');
   });
 
   it('clears the removal when a removed built-in is added back', () => {
-    wordLists.removeKeyword('liquor', 'bar');
-    wordLists.addKeyword('liquor', 'bar');
+    wordLists.removeKeyword('liquor', 'kneipe');
+    wordLists.addKeyword('liquor', 'kneipe');
     const list = wordLists.getWordLists().liquor;
-    expect(list.keywords).toContain('bar');
-    expect(list.removedKeywords).not.toContain('bar');
-    expect(list.manualKeywords).not.toContain('bar');
+    expect(list.keywords).toContain('kneipe');
+    expect(list.removedKeywords).not.toContain('kneipe');
+    expect(list.manualKeywords).not.toContain('kneipe');
   });
 
   it('rejects removing a keyword that is not there', () => {
     expect(() => wordLists.removeKeyword('liquor', 'nonexistent')).toThrow(/is not in/);
+  });
+});
+
+describe('titles that used to be categorized wrongly', () => {
+  const answer = (title, notes) => {
+    const res = wordLists.matchWordList({ title, notes }, SPLIIT_CATEGORIES);
+    return res && res.categoryName;
+  };
+
+  it.each([
+    'Mineralwasser',
+    'Bar bezahlt',
+    'E-Roller',
+    'Stromboli',
+    'Applebees',
+    'Mieterverein',
+    'Training',
+    'Normales Essen',
+    'Apple Music',
+    'Reparatur Auto',
+    'Hit the road',
+  ])('leaves "%s" to the model', (title) => {
+    expect(answer(title)).toBeNull();
+  });
+
+  it('ignores keywords that only occur in the notes', () => {
+    expect(answer('Abendessen', 'war im Hotel')).toBeNull();
+  });
+
+  it('recognises umlauts typed on Apple devices, and accents', () => {
+    expect(answer('Möbel'.normalize('NFD'))).toBe('Furniture');
+    expect(answer('Café Einstein')).toBe('Dining Out');
+  });
+
+  it('lets your own keyword win over the built-in lists', () => {
+    wordLists.addKeyword('groceryStores', 'Hotel Rewe');
+    expect(answer('Hotel Rewe Restaurant')).toBe('Groceries');
+    wordLists.resetList('groceryStores');
   });
 });

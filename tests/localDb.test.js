@@ -71,7 +71,7 @@ describe('data directory and upgrade path', () => {
       .prepare('PRAGMA table_info(history)')
       .all()
       .map((c) => c.name);
-    expect(columns).toEqual(expect.arrayContaining(['source', 'duration_ms', 'parked']));
+    expect(columns).toEqual(expect.arrayContaining(['source', 'duration_ms', 'counts']));
   });
 
   it('starts anyway when the legacy file cannot be renamed', () => {

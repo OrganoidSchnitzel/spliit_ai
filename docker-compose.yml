@@ -19,7 +19,7 @@ services:
       # ── Ollama (local LLM) ────────────────────────────────────────────────
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}
       OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.2}
-      OLLAMA_TIMEOUT_MS: ${OLLAMA_TIMEOUT_MS:-60000}
+      OLLAMA_TIMEOUT_MS: ${OLLAMA_TIMEOUT_MS:-120000}
       # Must exceed SCHEDULER_CRON's interval, or Ollama unloads the model
       # from memory between runs and re-reads it from disk every time.
       OLLAMA_KEEP_ALIVE: ${OLLAMA_KEEP_ALIVE:-30m}
